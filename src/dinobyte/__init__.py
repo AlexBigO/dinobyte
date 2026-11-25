@@ -1,5 +1,6 @@
 """dinobyte module"""
 
+from dinobyte.data_handler import DataHandler
+from dinobyte.model_handler import ModelHandler
 
-def entrypoint():
-    """This is the entrypoint: call it from command line"""
+__all__ = ["DataHandler", "ModelHandler"]

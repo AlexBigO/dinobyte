@@ -65,7 +65,7 @@ class ModelHandler:
             np.array: Output of the model
         """
         imported_model = tf.saved_model.load(file_model)
-        return imported_model.serve(data)
+        return imported_model(data)
 
     def build_model(self) -> None:
         """
@@ -339,6 +339,12 @@ class ModelHandler:
         Returns:
             None | np.array: Predictions for the test data if option enabled, else None
         """
+        if len(self.model.layers) <= 1:
+            LOG(
+                "The model has not been built. "
+                "Call 'build_model' or 'build_optimised_model' before 'train_test_model'.",
+                "FATAL",
+            )
         self.fit_res = self.__fit(data, **kwargs)
         ypred = None
         if return_prediction:

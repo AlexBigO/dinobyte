@@ -5,7 +5,29 @@ from sklearn.metrics import confusion_matrix
 
 
 def plot_confusion_matrix(y_true, y_pred, **kwargs):
+    """
+    Plot the confusion matrix of the predictions
+
+    Args:
+        y_true: Ground-truth labels
+        y_pred: Predicted labels
+
+    Returns:
+        tuple: (fig, ax) of the plotted confusion matrix
+    """
     cm = confusion_matrix(y_true, y_pred)
+    fig, ax = plt.subplots(figsize=(6, 6), dpi=100, tight_layout=True)
+    im = ax.imshow(cm, cmap="Blues", **kwargs)
+    ax.set_xlabel("Predicted label")
+    ax.set_ylabel("True label")
+    ticks = range(cm.shape[0])
+    ax.set_xticks(ticks)
+    ax.set_yticks(ticks)
+    for i in range(cm.shape[0]):
+        for j in range(cm.shape[1]):
+            ax.text(j, i, cm[i, j], ha="center", va="center")
+    fig.colorbar(im, ax=ax)
+    return fig, ax
 
 
 def plot_data(

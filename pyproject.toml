@@ -11,14 +11,16 @@ classifiers = [
   "Programming Language :: Python :: 3",
   "Operating System :: OS Independent",
 ]
-# dependencies = [
-#   "keras>=3.12.4",
-#   "numpy>=2.5.2",
-#   "scikit_learn>=1.9.0",
-#   "tensorflow>=2.21.0"; platform_system != "Darwin",
-#   "tensorflow-macos>=2.21.0"; platform_system == "Darwin",
-#   "pandas>=3.0.5",
-# ]
+dependencies = [
+  "keras>=3.12.4",
+  "keras-tuner>=1.4.6",
+  "matplotlib>=3.8.0",
+  "numpy>=2.5.2",
+  "scikit-learn>=1.9.0",
+  "tensorflow>=2.21.0"; platform_system != "Darwin",
+  "tensorflow-macos>=2.21.0"; platform_system == "Darwin",
+  "pandas>=3.0.5",
+]
 description = "Deep learning Intelligence for Nuclear reactiOns."
 # license = {text = "MIT"}
 license-files = ["LICEN[CS]E*"]

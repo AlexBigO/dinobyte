@@ -5,9 +5,6 @@ note:
 author: extracted from flarefly (https://doi.org/10.5281/zenodo.13902597)
 """
 
-import sys
-
-
 # pylint: disable=too-few-public-methods
 class Logger:
     """
@@ -44,7 +41,7 @@ class Logger:
             print(f"{Logger.ERROR}ERROR{Logger.ENDC}: {text}")
         elif level == "FATAL":
             print(f"{Logger.FATAL}FATAL{Logger.ENDC}: {text}")
-            sys.exit(1)
+            raise RuntimeError(text)
         elif level == "RESULT":
             print(f"\n\n{text}\n\n")
         else:
