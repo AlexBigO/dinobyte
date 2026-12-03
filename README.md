@@ -172,10 +172,19 @@ model.export("exported_model/")
 
 ## Analysis and plotting
 
+All plotting helpers follow the same convention: they return `(fig, ax)`,
+optionally display the figure with `show=True` and can dump it to disk with
+`savefig="name"` (a `.png` suffix is added if no image extension is given).
+A consistent style (DPI, fonts, grid) is applied automatically on import; call
+`set_plot_style()` / `set_plot_style("seaborn-v0_8")` to reset or switch.
+
 ```python
 import numpy as np
 from dinobyte.analysis_utils import classification_metrics_report, summary_metrics
-from dinobyte.plot_utils import plot_confusion_matrix, plot_history
+from dinobyte.plot_utils import (
+    plot_calibration_curve, plot_confusion_matrix, plot_history,
+    plot_observable_comparison, plot_predictions, plot_pr_curve, plot_roc_curve,
+)
 
 y_true_class = np.argmax(y_test, axis=1)
 y_pred_class = np.argmax(ypred, axis=1)
@@ -185,7 +194,27 @@ summary = summary_metrics(y_true_class, y_pred_class)               # cm + accur
 
 plot_history(fit_res.history, show=True)   # accuracy/loss curves (+ val_*)
 fig, ax = plot_confusion_matrix(
-    y_true_class, y_pred_class, labels=[str(c) for c in range(n_classes)]
+    y_true_class, y_pred_class,
+    labels=[str(c) for c in range(n_classes)],
+    normalize="true",          # 'true' | 'pred' | 'all' | None
+)
+
+# Classifier diagnostics from predicted probabilities
+plot_roc_curve(y_true_class, y_prob, labels=[str(c) for c in range(n_classes)])
+plot_pr_curve(y_true_class, y_prob, labels=[str(c) for c in range(n_classes)])
+plot_calibration_curve(y_true_class, y_prob, n_bins=10)
+
+# Regression-style checks
+plot_predictions(y_true_regression, y_pred_regression, residual=True)
+
+# Nuclear-reaction style comparison: data (error bars) vs model curve,
+# with data/model ratio and (data - model)/sigma pull panels
+plot_observable_comparison(
+    x=np.array([...]),            # kinematic variable (e.g. projectile energy)
+    y_data=..., yerr_data=...,    # measured observable + uncertainties
+    y_model=...,                  # model prediction evaluated on x_model
+    xlabel="Energy (MeV)", ylabel="Cross section",
+    ratio=True, pulls=True,
 )
 ```
 
@@ -226,13 +255,35 @@ Wraps Keras 3 model creation, training, tuning, persistence and inference.
 
 ### `dinobyte.plot_utils`
 
-- `plot_history(history, metrics=None, figsize=(8, 6), show=True)` — plots
-  training curves (defaults to `Accuracy`/`Loss` including their `val_*`
-  counterparts); returns a list of `(fig, ax)`.
-- `plot_confusion_matrix(y_true, y_pred, labels=None, **kwargs)` — confusion
-  matrix heatmap with optional class names; returns `(fig, ax)`.
-- `plot_data(...)` — experimental data points (with error bars) overlaid with
-  model curves; returns `(fig, ax)`.
+All functions accept `show: bool = True` and `savefig: str | None = None`
+unless stated otherwise, and return `(fig, ax)` (or a list/tuple of axes).
+
+- `set_plot_style(style="dinobyte")` — applies the default dinobyte matplotlib
+  style; any other value (e.g. `"seaborn-v0_8"`) is passed to `plt.style.use`.
+- `plot_history(history, metrics=None, figsize=(8, 6), show=True, savefig=None)`
+  — training curves (defaults to `Accuracy`/`Loss` incl. `val_*`); returns a
+  list of `(fig, ax)`. `savefig` prefixes each title with `_<title>`.
+- `plot_confusion_matrix(y_true, y_pred, labels=None, normalize=None, show=True, savefig=None, **kwargs)`
+  — confusion-matrix heatmap with optional class names and normalisation
+  (`'true'` / `'pred'` / `'all'`); returns `(fig, ax)`.
+- `plot_roc_curve(y_true, y_prob, labels=None, show=True, savefig=None, figsize=(6,6), **kwargs)`
+  — ROC curves (binary or one-vs-rest for multiclass), AUC in the legend.
+- `plot_pr_curve(y_true, y_prob, labels=None, show=True, savefig=None, figsize=(6,6), **kwargs)`
+  — precision-recall curves (per-class one-vs-rest + micro average), average
+  precision in the legend.
+- `plot_calibration_curve(y_true, y_prob, labels=None, n_bins=10, class_index=None, show=True, savefig=None, figsize=(6,6))`
+  — reliability diagram (binary positive-class, a single `class_index`, or
+  predicted-class confidence by default).
+- `plot_predictions(y_true, y_pred, residual=True, show=True, savefig=None, figsize=(6,5.5))`
+  — measured-vs-predicted scatter with identity line and optional residual
+  panel; returns `(fig, axes)`.
+- `plot_data(x_data, y_data, yerr_data, labels_data, x_model, y_model, labels_model, xlabel, ylabel, figsize=(8,10), show=True, savefig=None)`
+  — experimental data points (with error bars) overlaid with model curves.
+- `plot_observable_comparison(x_data, y_data, yerr_data, y_model, labels_data=None, labels_model=None, x_model=None, xlabel="", ylabel="", ratio=True, pulls=True, figsize=(8,10), show=True, savefig=None)`
+  — multi-panel physics figure: data + model curve(s) on top, data/model ratio
+  with propagated uncertainties, and pulls `(data - model)/sigma` below; any
+  panel can be disabled. `y_*` may be 1-d (single set/curve) or 2-d (multiple).
+  Returns `(fig, axes)`.
 
 ### `dinobyte.analysis_utils`
 

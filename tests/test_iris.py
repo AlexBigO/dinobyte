@@ -21,7 +21,18 @@ from sklearn.datasets import load_iris
 from dinobyte.analysis_utils import classification_metrics_report, summary_metrics
 from dinobyte.data_handler import DataHandler
 from dinobyte.model_handler import ModelHandler
-from dinobyte.plot_utils import plot_confusion_matrix, plot_history
+from dinobyte.plot_utils import (
+    plot_calibration_curve,
+    plot_confusion_matrix,
+    plot_history,
+    plot_observable_comparison,
+    plot_predictions,
+    plot_pr_curve,
+    plot_roc_curve,
+    set_plot_style,
+)
+
+import matplotlib.pyplot as plt
 
 N_CLASSES = 3
 
@@ -217,6 +228,128 @@ def test_classification_report(iris_df):
     fig, ax = plot_confusion_matrix(y_true_class, y_pred_class, labels=iris_df["species"].unique().astype(str).tolist())
     assert fig is not None
     plot_history(fit_res.history, show=False)
+
+
+# --------------------------------------------------------------------------- #
+# Plot utility tests (synthetic data, headless)
+# --------------------------------------------------------------------------- #
+
+
+@pytest.fixture(autouse=True)
+def _close_figures():
+    """Close all figures after each test to avoid cross-test figure leaks."""
+    yield
+    plt.close("all")
+
+
+def _synthetic_scores():
+    """Blobs with well-separated classes and associated probability scores."""
+    rng = np.random.default_rng(7)
+    centers = np.array([[0.0, 0.0], [3.0, 3.0], [6.0, 0.0]])
+    y_true = rng.integers(0, 3, size=120)
+    x_blob = centers[y_true] + rng.normal(0.0, 0.6, size=(120, 2))
+    y_prob = np.zeros((120, 3))
+    for i, c in enumerate(centers):
+        dist = np.linalg.norm(x_blob - c, axis=1)
+        y_prob[:, i] = np.exp(-0.5 * dist**2)
+    y_prob /= y_prob.sum(axis=1, keepdims=True)
+    return y_true, y_prob
+
+
+def test_plot_roc_curve():
+    y_true, y_prob = _synthetic_scores()
+    fig, ax = plot_roc_curve(y_true, y_prob, show=False)
+    assert fig is not None
+    # 3 classes + chance level line
+    assert len(ax.get_legend().get_texts()) == 4
+
+
+def test_plot_pr_curve():
+    y_true, y_prob = _synthetic_scores()
+    fig, ax = plot_pr_curve(y_true, y_prob, show=False)
+    assert fig is not None
+    # 3 per-class curves + micro average
+    assert len(ax.get_legend().get_texts()) == 4
+
+
+def test_plot_calibration_curve():
+    y_true, y_prob = _synthetic_scores()
+    fig, ax = plot_calibration_curve(y_true, y_prob, n_bins=8, show=False)
+    assert fig is not None
+    # binary case also supported
+    fig2, ax2 = plot_calibration_curve(
+        (y_true == 0).astype(int), y_prob[:, 0], n_bins=8, show=False
+    )
+    assert fig2 is not None and ax2.get_title() == ""
+    plt.close(fig2)
+
+
+def test_plot_predictions_and_residuals():
+    y_true = np.linspace(0.0, 10.0, 50)
+    y_pred = y_true + np.random.default_rng(3).normal(0.0, 0.3, size=50)
+    fig, (ax_top, ax_res) = plot_predictions(y_true, y_pred, residual=True, show=False)
+    assert fig is not None and ax_res is not None
+    fig2, axes = plot_predictions(y_true, y_pred, residual=False, show=False)
+    assert fig2 is not None and len(axes) == 1
+    plt.close(fig2)
+
+    with pytest.raises(ValueError, match="same length"):
+        plot_predictions(y_true, y_pred[:-1], show=False)
+
+
+def test_plot_confusion_matrix_normalized():
+    y_true, _prob = _synthetic_scores()
+    y_pred = (y_true + np.random.default_rng(1).integers(0, 2, size=y_true.size)) % 3
+    fig, ax = plot_confusion_matrix(y_true, y_pred, normalize="true", show=False)
+    assert fig is not None
+
+    with pytest.raises(ValueError, match="'normalize'"):
+        plot_confusion_matrix(y_true, y_pred, normalize="sideways", show=False)
+
+
+def test_plot_observable_comparison():
+    """Excitation-function style comparison: data vs model + ratio + pulls."""
+    x = np.linspace(1.0, 5.0, 20)
+    model_curve = 5.0 * np.exp(-((x - 3.0) ** 2) / 2.0)
+    rng = np.random.default_rng(11)
+    y_data = model_curve + rng.normal(0.0, 0.2, size=x.size)
+    yerr = np.full(x.size, 0.2)
+
+    fig, axes = plot_observable_comparison(
+        x, y_data, yerr, model_curve,
+        labels_data=["measurement"], labels_model=["model"],
+        xlabel="Energy (MeV)", ylabel="Cross section",
+        show=False, savefig=None,
+    )
+    assert len(axes) == 3  # data, ratio, pulls
+    assert axes[-1].get_xlabel() == "Energy (MeV)"
+    assert axes[-1].get_ylabel() == "(data - model) / \u03c3"
+
+    # two panels when pulls are disabled
+    fig2, axes2 = plot_observable_comparison(
+        x, y_data, yerr, model_curve,
+        xlabel="Energy (MeV)", ylabel="Cross section", pulls=False, show=False,
+    )
+    assert len(axes2) == 2
+    plt.close(fig2)
+
+    # single panel when both ratio and pulls are disabled
+    fig3, axes3 = plot_observable_comparison(
+        x, y_data, yerr, model_curve, ratio=False, pulls=False, show=False,
+    )
+    assert len(axes3) == 1
+    plt.close(fig3)
+
+
+def test_plot_style():
+    set_plot_style("dinobyte")
+    assert plt.rcParams["figure.dpi"] == 100
+    assert plt.rcParams["axes.grid"] is True
+    set_plot_style("default")  # matplotlib defaults: grid off, font.size 10
+    assert plt.rcParams["axes.grid"] is False
+    assert plt.rcParams["font.size"] == 10
+    set_plot_style()  # restore dinobyte style for the remaining tests
+    assert plt.rcParams["axes.grid"] is True
 
 
 # --------------------------------------------------------------------------- #
