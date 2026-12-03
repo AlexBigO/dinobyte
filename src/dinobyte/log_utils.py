@@ -15,7 +15,7 @@ class Logger:
     INFO = "\033[92m"
     WARNING = "\033[93m"
     ERROR = "\033[91m"
-    FATAL = "\33[101m"
+    FATAL = "\033[101m"
     ENDC = "\033[0m"
 
     def __init__(self, text, level):

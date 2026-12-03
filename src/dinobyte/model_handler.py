@@ -2,13 +2,11 @@
 Module containing the class used for model manipulations (creation, training, testing, ...)
 """
 
-import tensorflow as tf
 import numpy as np
-from tensorflow import keras
+import tensorflow as tf
+import keras
 import keras_tuner as kt
-from keras.models import Sequential, load_model  # , regularizers
-from keras.layers import Input, Dense, Dropout
-from keras.callbacks import EarlyStopping
+from keras import Sequential, callbacks, layers
 
 from dinobyte.log_utils import Logger as LOG
 
@@ -16,6 +14,10 @@ ID_X_TRAIN = 0
 ID_X_TEST = 1
 ID_Y_TRAIN = 2
 ID_Y_TEST = 3
+
+# Hyperparameter 'type' strings accepted in the configuration dicts, mapped to
+# the keras_tuner HyperParameters sampling methods of the same name.
+_HP_SAMPLING_METHODS = ("Int", "Float", "Choice", "Fixed", "Boolean")
 
 
 # pylint:disable=too-many-instance-attributes
@@ -34,38 +36,116 @@ class ModelHandler:
             name_training_variables (list): List of training variables names
         """
 
-        self.name_training_variables = name_training_variables
+        self.name_training_variables = list(name_training_variables)
         self.shape = (len(name_training_variables),)
         # create a Sequential model
-        self.model: tf.keras.Model = Sequential()
+        self.model: keras.Model = Sequential()
 
         self.hyperpars = hyperpars
-        self.do_hyperpar_optimisation: bool = False
-        for _, hyperpar in self.hyperpars["layers"].items():
-            for _, cfg in hyperpar.items():
-                if isinstance(cfg, dict):
-                    self.do_hyperpar_optimisation = True
+        self.do_hyperpar_optimisation: bool = self._uses_search_space()
 
         self.hyperpar_tuner = None
         self.early_stopping = None
         self.optim_hyperpars = None
-        self.fit_res: tf.keras.callbacks.History | None = None
+        self.fit_res: keras.callbacks.History | None = None
+
+    # ------------------------------------------------------------------ #
+    # Private helpers
+    # ------------------------------------------------------------------ #
+
+    def _uses_search_space(self) -> bool:
+        """
+        Return True if any layer or training hyperparameter is declared as an
+        optimisable search space (i.e. formatted as {"type": ...}).
+        """
+        for block_name in ("layers", "training"):
+            block = self.hyperpars.get(block_name, {})
+            for _, hyperpar in block.items():
+                for _, cfg in hyperpar.items():
+                    if isinstance(cfg, dict):
+                        return True
+        return False
+
+    def _sample_hyperparameter(
+        self, hp: kt.HyperParameters, name: str, cfg: dict
+    ) -> kt.HyperParameter:
+        """
+        Sample one hyperparameter from the keras_tuner search space.
+
+        Args:
+            hp (kt.HyperParameters): keras_tuner hyperparameters object
+            name (str): Name of the hyperparameter
+            cfg (dict): Search-space definition, e.g. {"type": "Int", "min_value": 1, ...}
+        """
+        hp_type = cfg.get("type")
+        if hp_type not in _HP_SAMPLING_METHODS:
+            raise ValueError(
+                f"The hyperparameter 'type' of '{name}' must be one of "
+                f"{sorted(_HP_SAMPLING_METHODS)} (got '{hp_type}')"
+            )
+        cfg_copy = dict(cfg)
+        cfg_copy.pop("type", None)
+        cfg_copy["name"] = name
+        return getattr(hp, hp_type)(**cfg_copy)
+
+    def _instantiate_layer(
+        self,
+        key: str,
+        hyperpars: dict,
+        hp: kt.HyperParameters | None = None,
+    ) -> keras.Layer:
+        """
+        Build a single layer from its configuration, either with plain values or
+        with hyperparameters sampled from a keras_tuner search space.
+
+        Args:
+            key (str): Layer name (must contain 'Dense' or 'Dropout')
+            hyperpars (dict): Layer hyperparameters (plain values or search-space dicts)
+            hp (kt.HyperParameters, optional): keras_tuner hyperparameters if the
+                model is built for optimisation
+
+        Returns:
+            keras.Layer: The configured layer
+        """
+        if "Dense" in key:
+            constructor = layers.Dense
+        elif "Dropout" in key:
+            constructor = layers.Dropout
+        else:
+            raise ValueError(f"Layer type of '{key}' must be 'Dense' or 'Dropout'")
+
+        layer_cfg = {}
+        for hyperpar, value in hyperpars.items():
+            if hp is None:
+                layer_cfg[hyperpar] = value
+            else:
+                layer_cfg[hyperpar] = self._sample_hyperparameter(
+                    hp, name=f"{hyperpar}_{key}", cfg=value
+                )
+        return constructor(name=key, **layer_cfg)
+
+    # ------------------------------------------------------------------ #
+    # Public API
+    # ------------------------------------------------------------------ #
 
     @classmethod
-    def apply_exported_model(cls, file_model: str, data: np.array) -> np.array:
+    def apply_exported_model(cls, file_model: str, data: np.ndarray) -> np.ndarray:
         """
         Constructor of ModelHandler when one simply needs
         to import a model exported in a file a priori
 
         Args:
-            file_model str: Path to the file containing the exported model
-            data (np.array): Input data
+            file_model (str): Path to a saved '.keras' model or to an exported
+                SavedModel directory
+            data (np.ndarray): Input data
 
         Returns:
-            np.array: Output of the model
+            np.ndarray: Output of the model
         """
+        if file_model.endswith(".keras"):
+            return np.asarray(keras.saving.load_model(file_model).predict(data))
         imported_model = tf.saved_model.load(file_model)
-        return imported_model(data)
+        return np.asarray(imported_model(data))
 
     def build_model(self) -> None:
         """
@@ -79,33 +159,16 @@ class ModelHandler:
                 "FATAL",
             )
         self.model = Sequential()
-        self.model.add(Input(shape=self.shape))
+        self.model.add(layers.Input(shape=self.shape))
 
         for key, hyperpars in self.hyperpars["layers"].items():
-            if "Dense" in key:
-                ConstructorLayer = Dense
-            elif "Dropout" in key:
-                ConstructorLayer = Dropout
-            else:
-                raise ValueError("Layer type must be 'Dense' or 'Dropout'")
+            self.model.add(self._instantiate_layer(key, hyperpars))
 
-            hyperpar_layer_cfg = {}
+        training_cfg = dict(self.hyperpars["training"])
+        training_cfg["metrics"] = self.hyperpars["metrics"]
+        self.model.compile(**training_cfg)
 
-            for hyperpar, value in hyperpars.items():
-                hyperpar_layer_cfg[hyperpar] = value
-
-            self.model.add(ConstructorLayer(name=key, **hyperpar_layer_cfg))
-
-        hyperpars_training_cfg = {}
-        for hyperpar, value in self.hyperpars["training"].items():
-            hyperpars_training_cfg[hyperpar] = value
-
-        hyperpars_training_cfg["metrics"] = self.hyperpars["metrics"]
-
-        self.model.compile(**hyperpars_training_cfg)
-
-    # pylint:disable=too-many-branches
-    def __build_model(self, hp: kt.HyperParameters) -> tf.keras.Model:
+    def __build_model(self, hp: kt.HyperParameters) -> keras.Model:
         """
         Method to build model for hyperparameter optimisation purposes
 
@@ -113,78 +176,34 @@ class ModelHandler:
             hp (kt.HyperParameters): Hyperparameters
 
         Returns:
-            tf.keras.Model: Model configured with hyperparameters configuration for optimisation
+            keras.Model: Model configured with hyperparameters configuration for optimisation
         """
-        model: tf.keras.Model = Sequential()
-        model.add(Input(shape=self.shape))
+        model: keras.Model = Sequential()
+        model.add(layers.Input(shape=self.shape))
 
         for key, hyperpars in self.hyperpars["layers"].items():
-            if "Dense" in key:
-                ConstructorLayer = Dense
-            elif "Dropout" in key:
-                ConstructorLayer = Dropout
-            else:
-                raise ValueError("Layer type must be 'Input', 'Dense' or 'Dropout'")
+            model.add(self._instantiate_layer(key, hyperpars, hp))
 
-            hyperpar_layer_cfg = {}
-
-            for hyperpar, cfg in hyperpars.items():
-                if cfg["type"] == "Int":
-                    hp_method = hp.Int
-                elif cfg["type"] == "Float":
-                    hp_method = hp.Float
-                elif cfg["type"] == "Choice":
-                    hp_method = hp.Choice
-                elif cfg["type"] == "Fixed":
-                    hp_method = hp.Fixed
-                else:
-                    raise ValueError(
-                        "The hyperparameter 'type' must be: Int, Float, Choice, Fixed or Boolean"
-                    )
-
-                cfg_copy = cfg.copy()
-                cfg_copy.pop("type")
-                cfg_copy["name"] = hyperpar + "_" + key
-                hyperpar_layer_cfg[hyperpar] = hp_method(**cfg_copy)
-
-                LOG(f"cfg: {cfg_copy}", "DEBUG")
-
-            model.add(ConstructorLayer(name=key, **hyperpar_layer_cfg))
-
-        hyperpars_training_cfg = {}
-        for hyperpar, cfg in self.hyperpars["training"].items():
-            if cfg["type"] == "Int":
-                hp_method = hp.Int
-            elif cfg["type"] == "Float":
-                hp_method = hp.Float
-            elif cfg["type"] == "Choice":
-                hp_method = hp.Choice
-            elif cfg["type"] == "Fixed":
-                hp_method = hp.Fixed
-            else:
-                raise ValueError(
-                    "The hyperparameter 'type' must be: Int, Float, Choice, Fixed or Boolean"
-                )
-            cfg_copy = cfg.copy()
-            cfg_copy.pop("type")
-            cfg_copy["name"] = hyperpar
-            hyperpars_training_cfg[hyperpar] = hp_method(**cfg_copy)
-
-        hyperpars_training_cfg["metrics"] = self.hyperpars["metrics"]
-
-        model.compile(**hyperpars_training_cfg)
+        training_cfg = {
+            hyperpar: self._sample_hyperparameter(hp, name=hyperpar, cfg=cfg)
+            for hyperpar, cfg in self.hyperpars["training"].items()
+        }
+        training_cfg["metrics"] = self.hyperpars["metrics"]
+        model.compile(**training_cfg)
 
         return model
 
-    def set_early_stopping(self, monitor="loss", patience=5, **kwargs) -> None:
+    def set_early_stopping(self, monitor: str = "loss", patience: int = 5, **kwargs) -> None:
         """
         Method to set early stopping
 
         Args:
-            monitor (str, optional): _description_. Defaults to "loss".
-            patience (int, optional): _description_. Defaults to 5.
+            monitor (str, optional): Metric monitored for early stopping.
+                Defaults to "loss".
+            patience (int, optional): Number of epochs with no improvement before
+                stopping. Defaults to 5.
         """
-        self.early_stopping = EarlyStopping(monitor=monitor, patience=patience, **kwargs)
+        self.early_stopping = callbacks.EarlyStopping(monitor=monitor, patience=patience, **kwargs)
 
     # pylint: disable=too-many-arguments, too-many-positional-arguments
     def set_hyperpar_tuner(
@@ -205,13 +224,15 @@ class ModelHandler:
                 Defaults to "dino_hp_tuning".
             name_project (str, optional): Name of the folder containing the tuner
                 output within directory. Defaults to "my_project".
-            overwrite (bool, optional): Resume the last tuning (saved in project) if True
-                else perform new tuning. Defaults to False.
+            overwrite (bool, optional): If True, start a new tuning run from scratch
+                (deleting any previously stored project). If False, resume the
+                project stored in 'directory/name_project' when it exists.
+                Defaults to False.
         """
         if not self.do_hyperpar_optimisation:
             LOG(
                 "The hyperparameters configuration set in the constructor"
-                "is not formatted for hyperparameter optimisation."
+                " is not formatted for hyperparameter optimisation."
                 " Please use the regular workflow instead.",
                 "FATAL",
             )
@@ -228,36 +249,33 @@ class ModelHandler:
     # pylint: disable=too-many-arguments, too-many-positional-arguments
     def optimise_hyperpars(
         self,
-        x_train: np.array,
-        y_train: np.array,
+        x_train: np.ndarray,
+        y_train: np.ndarray,
         epochs: int = 5,
         validation_split: float = 0.2,
         verbose: int = 0,
-    ) -> list[kt.HyperParameters]:
+    ) -> kt.HyperParameters:
         """
         Method to run the hyperparameter optimisation on training data set
         and obtain the optimal set of hyperparameters
 
         Args:
-            x_train (np.array): Training data
-            y_train (np.array): Labels of training data
+            x_train (np.ndarray): Training data
+            y_train (np.ndarray): Labels of training data
             epochs (int, optional): Number of epochs. Defaults to 5.
-            validation_split (float, optional): Fraction of data set dedicated to cross-validation.
-                Defaults to 0.2.
+            validation_split (float, optional): Fraction of data set dedicated
+                to cross-validation. Defaults to 0.2.
             verbose (int, optional): Verbosity level. Defaults to 0.
 
         Returns:
-            list[kt.HyperParameters]: Optimal set of hyperparameters
-
-
+            kt.HyperParameters: Optimal set of hyperparameters
         """
         if self.hyperpar_tuner is None:
             LOG("'set_hyperpar_tuner' must be called before calling this method.", "FATAL")
-        args = (x_train, y_train)
         kwargs = {"epochs": epochs, "validation_split": validation_split, "verbose": verbose}
         if self.early_stopping is not None:
             kwargs["callbacks"] = [self.early_stopping]
-        self.hyperpar_tuner.search(*args, **kwargs)
+        self.hyperpar_tuner.search(x_train, y_train, **kwargs)
 
         self.optim_hyperpars = self.hyperpar_tuner.get_best_hyperparameters(num_trials=1)[0]
         return self.optim_hyperpars
@@ -288,56 +306,54 @@ class ModelHandler:
             int: Number of epochs to optimise the metric
         """
         if self.fit_res is None:
-            LOG("train_test_model needs to be run before calling get_optimal_epochs", "FATAL")
-        val_per_epoch = self.fit_res.history[metric]
-
-        if "min" in direction:
-            return val_per_epoch.index(min(val_per_epoch)) + 1
-        if "max" in direction:
-            return val_per_epoch.index(max(val_per_epoch)) + 1
-
-        LOG("'direction' must be 'min' or 'max' in get_optimal_epochs", "FATAL")
-        return None
+            LOG("'train_test_model' must be run before calling 'get_optimal_epochs'.", "FATAL")
+        if direction not in ("min", "max"):
+            LOG(f"'direction' must be 'min' or 'max' (got '{direction}').", "FATAL")
+        history = self.fit_res.history
+        if metric not in history:
+            LOG(f"Metric '{metric}' not found in training history: {sorted(history)}.", "FATAL")
+        values = np.asarray(history[metric])
+        best_epoch = np.argmin(values) if direction == "min" else np.argmax(values)
+        return int(best_epoch) + 1
 
     def summary(self) -> None:
         """
         Method to print a summary of the model
         """
-        self.model.summary()  # TODO test w/o return
+        self.model.summary()
 
-    def __fit(self, data: tuple, **kwargs) -> tf.keras.callbacks.History:
+    def __fit(self, data: list[np.ndarray], **kwargs) -> keras.callbacks.History:
         """
         Helper method to fit the model
 
         Args:
-            data (tuple): Data set for training and testing
+            data (list[np.ndarray]): Data set for training and testing
 
         Returns:
-            tf.keras.callbacks.History: History of the fitted model
+            keras.callbacks.History: History of the fitted model
         """
         kwds = {"validation_data": (data[ID_X_TEST], data[ID_Y_TEST])}
         if self.early_stopping is not None:
             kwds["callbacks"] = [self.early_stopping]
-        return self.model.fit(
-            data[ID_X_TRAIN],
-            data[ID_Y_TRAIN],
-            **kwds,
-            **kwargs,
-        )
+        kwds.update(kwargs)
+        return self.model.fit(data[ID_X_TRAIN], data[ID_Y_TRAIN], **kwds)
 
     def train_test_model(
-        self, data: tuple, return_prediction: bool = False, **kwargs
-    ) -> tuple[tf.keras.callbacks.History, np.array]:
+        self,
+        data: list[np.ndarray],
+        return_prediction: bool = False,
+        **kwargs,
+    ) -> tuple[keras.callbacks.History, np.ndarray | None]:
         """
         Method to train and test the model.
 
         Args:
-            data (tuple): Data set for training and testing
+            data (list[np.ndarray]): Data set for training and testing
             return_prediction (bool, optional): Returns the predictions
                 for the test data if enabled. Defaults to False.
 
         Returns:
-            None | np.array: Predictions for the test data if option enabled, else None
+            tuple: (fit history, predictions for the test data if option enabled else None)
         """
         if len(self.model.layers) <= 1:
             LOG(
@@ -367,11 +383,11 @@ class ModelHandler:
         Method to export the model (for inference purpose only)
 
         Args:
-            filepath (str): Path to the output file
+            filepath (str): Path to the output directory
         """
         self.model.export(filepath)
 
-    def load_saved_model(self, file_model: str) -> tf.keras.Model:
+    def load_saved_model(self, file_model: str) -> keras.Model:
         """
         Method to load a model that was saved
 
@@ -379,50 +395,50 @@ class ModelHandler:
             file_model (str): Path to input file
 
         Returns:
-            tf.keras.Model: Loaded model
+            keras.Model: Loaded model
         """
-        self.model = load_model(file_model)
+        self.model = keras.saving.load_model(file_model)
         return self.model
 
-    def evaluate(self, x: np.array, y: np.array, **kwargs) -> dict:
+    def evaluate(self, x: np.ndarray, y: np.ndarray, **kwargs) -> dict:
         """
         Method to evaluate the trained model on a given dataset
 
         Args:
-            x (np.array): Input data
-            y (np.array): Target data
+            x (np.ndarray): Input data
+            y (np.ndarray): Target data
 
         Returns:
             dict: Loss and other metrics set in compile parameters of the model
         """
         return self.model.evaluate(x, y, return_dict=True, **kwargs)
 
-    def get_fit_res(self) -> tf.keras.callbacks.History:
+    def get_fit_res(self) -> keras.callbacks.History | None:
         """
         Method to get the output of the model fit (i.e. training)
 
         Returns:
-            tf.keras.callbacks.History: Output of model fit
+            keras.callbacks.History: Output of model fit
         """
         return self.fit_res
 
-    def predict(self, x: np.array) -> np.array:
+    def predict(self, x: np.ndarray) -> np.ndarray:
         """
         Method to pass data through the (trained) model
 
         Args:
-            x (np.array): Input data
+            x (np.ndarray): Input data
 
         Returns:
-            np.array: Model predictions
+            np.ndarray: Model predictions
         """
-        return self.model.predict(x)  # , **kwargs)
+        return self.model.predict(x)
 
-    def get_model(self) -> tf.keras.Model:
+    def get_model(self) -> keras.Model:
         """
         Method to get the model
 
         Returns:
-            tf.keras.Model: the model
+            keras.Model: the model
         """
         return self.model

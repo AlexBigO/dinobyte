@@ -4,6 +4,7 @@ __pycache__/
 build/
 dist/
 .DS_Store
+.pytest_cache/
 dino_hp_tuning/
 *.keras
 *.savedmodel

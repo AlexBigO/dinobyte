@@ -1,6 +1,6 @@
 [build-system]
 build-backend = "setuptools.build_meta"
-requires = ["setuptools>=61.0", "wheel"]
+requires = ["setuptools>=77", "wheel"]
 
 [project]
 authors = [
@@ -8,34 +8,40 @@ authors = [
   {name = "Alexandre Bigot", email = "alexandre.bigot@iphc.cnrs.fr"},
 ]
 classifiers = [
-  "Programming Language :: Python :: 3",
+  "Development Status :: 3 - Alpha",
+  "Intended Audience :: Science/Research",
+  "License :: OSI Approved :: MIT License",
   "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
 dependencies = [
   "keras>=3.12.4",
-  "keras-tuner>=1.4.6",
+  "keras-tuner>=1.4.7",
   "matplotlib>=3.8.0",
   "numpy>=2.5.2",
-  "scikit-learn>=1.9.0",
-  "tensorflow>=2.21.0"; platform_system != "Darwin",
-  "tensorflow-macos>=2.21.0"; platform_system == "Darwin",
   "pandas>=3.0.5",
+  "scikit-learn>=1.9.0",
+  "tensorflow>=2.21.0; platform_system != 'Darwin'",
+  "tensorflow-macos>=2.21.0; platform_system == 'Darwin'",
 ]
 description = "Deep learning Intelligence for Nuclear reactiOns."
-# license = {text = "MIT"}
+license = "MIT"
 license-files = ["LICEN[CS]E*"]
 name = "dinobyte"
 readme = "README.md"
-requires-python = ">=3.9"
+requires-python = ">=3.11"
 version = "0.1.0"
+
+[project.optional-dependencies]
+dev = [
+  "pytest>=8.0",
+  "pytest-cov>=5.0",
+  "ruff>=0.9",
+]
 
 # [project.urls]
 # Homepage = "https://github.com/pypa/sampleproject"
 # Issues = "https://github.com/pypa/sampleproject/issues"
-
-# [project.optional-dependencies]
-# dev = [
-#   "pytest>=7",
-#   "black>=23",
-#   "ruff>=0.6",
-# ]
